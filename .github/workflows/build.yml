@@ -1,45 +1,107 @@
-name: Build Persona APK
+name: Build and test Persona APK
 on:
   workflow_dispatch:
   push:
     branches: [main]
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
       - name: Install Android build tools
         run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$SDKMANAGER" --install \
-            'platforms;android-35' \
-            'build-tools;35.0.0' \
-            'ndk;27.0.12077973' \
-            'cmake;3.22.1'
-
-      - name: Compile APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
-
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Persona.apk
-
-      - uses: actions/upload-artifact@v4
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+      - name: Build ARM64 phone APK
+        run: |
+          gradle :app:assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk Persona.apk
+      - name: Prepare emulator test build
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('app/build.gradle')
+          s = p.read_text()
+          assert "abiFilters 'arm64-v8a'" in s, 'Unexpected ABI configuration'
+          s = s.replace("abiFilters 'arm64-v8a'", "abiFilters 'x86_64'")
+          s = s.replace('defaultConfig {', "defaultConfig { testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'; ", 1)
+          s += "\ndependencies { androidTestImplementation 'androidx.test:runner:1.6.2'; androidTestImplementation 'androidx.test.ext:junit:1.2.1' }\n"
+          p.write_text(s)
+          PY
+          echo 'android.useAndroidX=true' >> gradle.properties
+          mkdir -p app/src/androidTest/java/local/persona
+          cat > app/src/androidTest/java/local/persona/PersonaSmokeTest.java <<'JAVA'
+          package local.persona;
+          import android.content.Context;
+          import android.content.Intent;
+          import androidx.test.platform.app.InstrumentationRegistry;
+          import org.junit.Test;
+          import static org.junit.Assert.*;
+          public class PersonaSmokeTest {
+            @Test public void actualModelAndMemory() throws Exception {
+              Context c = InstrumentationRegistry.getInstrumentation().getTargetContext();
+              Intent i = new Intent(c, Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+              android.app.Activity a = InstrumentationRegistry.getInstrumentation().startActivitySync(i);
+              assertNotNull(a);
+              assertTrue("Test GGUF missing", Engine.model(c).length() > 100000000);
+              String answer = Engine.generate(c, "You are a helpful assistant. Reply briefly.", "Say hello in one short sentence.");
+              android.util.Log.i("PersonaSmoke", "Generated: " + answer);
+              assertNotNull(answer);
+              assertFalse("No generated text", answer.trim().isEmpty());
+              Store.write(c, "memory.md", answer);
+              assertEquals(answer, Store.read(c, "memory.md"));
+              InstrumentationRegistry.getInstrumentation().runOnMainSync(a::finish);
+            }
+          }
+          JAVA
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
+      - name: Download public test model
+        run: |
+          curl --fail --location --retry 3 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o "$RUNNER_TEMP/test.gguf"
+          test "$(head -c 4 "$RUNNER_TEMP/test.gguf")" = GGUF
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test real GGUF inference on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell -T "run-as local.persona sh -c 'mkdir -p files; cat > files/model.gguf'" < "$RUNNER_TEMP/test.gguf"
+            adb logcat -c
+            adb shell am instrument -w -r local.persona.test/androidx.test.runner.AndroidJUnitRunner | tee inference-test.txt
+            adb logcat -d > android-logcat.txt
+            grep -Eq '^OK \(1 test\)' inference-test.txt
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' inference-test.txt; then exit 1; fi
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Persona-test-report
+          path: |
+            inference-test.txt
+            android-logcat.txt
+          if-no-files-found: ignore
+      - name: Upload tested-build phone APK
+        uses: actions/upload-artifact@v4
         with:
           name: Persona-APK
           path: Persona.apk
