@@ -73,6 +73,21 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Prepare Bash test script
+        run: |
+          cat > persona-smoke.sh <<'BASH'
+          set -euo pipefail
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell -T "run-as local.persona sh -c 'mkdir -p files; cat > files/model.gguf'" < "$RUNNER_TEMP/test.gguf"
+          adb logcat -c
+          trap 'adb logcat -d > android-logcat.txt || true' EXIT
+          adb shell am instrument -w -r local.persona.test/androidx.test.runner.AndroidJUnitRunner | tee inference-test.txt
+          adb logcat -d > android-logcat.txt
+          grep -Eq '^OK \(1 test\)' inference-test.txt
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' inference-test.txt; then exit 1; fi
+          BASH
+          bash -n persona-smoke.sh
       - name: Test real GGUF inference on Android
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -81,16 +96,7 @@ jobs:
           target: google_apis
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
           disable-animations: true
-          script: |
-            set -euo pipefail
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell -T "run-as local.persona sh -c 'mkdir -p files; cat > files/model.gguf'" < "$RUNNER_TEMP/test.gguf"
-            adb logcat -c
-            adb shell am instrument -w -r local.persona.test/androidx.test.runner.AndroidJUnitRunner | tee inference-test.txt
-            adb logcat -d > android-logcat.txt
-            grep -Eq '^OK \(1 test\)' inference-test.txt
-            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' inference-test.txt; then exit 1; fi
+          script: bash persona-smoke.sh
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
