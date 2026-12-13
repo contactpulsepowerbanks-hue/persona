@@ -64,9 +64,9 @@ jobs:
           }
           JAVA
           gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
-      - name: Download public test model
+      - name: Download Qwen 3.5 test model
         run: |
-          curl --fail --location --retry 3 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o "$RUNNER_TEMP/test.gguf"
+          curl --fail --location --retry 3 'https://huggingface.co/turintech/Qwen3.5-0.8B-Artemis-GGUF/resolve/main/Qwen3.5-0.8B-Artemis-Q4_K_M.gguf' -o "$RUNNER_TEMP/test.gguf"
           test "$(head -c 4 "$RUNNER_TEMP/test.gguf")" = GGUF
       - name: Enable emulator acceleration
         run: |
@@ -88,7 +88,7 @@ jobs:
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' inference-test.txt; then exit 1; fi
           BASH
           bash -n persona-smoke.sh
-      - name: Test real GGUF inference on Android
+      - name: Test Qwen 3.5 GGUF inference on Android
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
