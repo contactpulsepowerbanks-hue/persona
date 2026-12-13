@@ -46,14 +46,14 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_local_persona_Engine_generateNative
  std::lock_guard<std::mutex> guard(lock);
  try {
  if (!engine_class) { e->GetJavaVM(&vm); engine_class = reinterpret_cast<jclass>(e->NewGlobalRef(cls)); log_method=e->GetStaticMethodID(cls,"nativeLog","([B)V"); token_method=e->GetStaticMethodID(cls,"nativeToken","([B)V"); }
- stage("Initializing native inference engine");
+ stage("Initializing native inference engine (llama.cpp b8233)");
  { std::lock_guard<std::mutex> log_guard(log_lock); load_errors.clear(); }
  llama_log_set(capture_log,nullptr);
  static bool initialized=(llama_backend_init(),true); (void)initialized;
  auto mp=llama_model_default_params();mp.n_gpu_layers=0;mp.use_mmap=true;mp.use_mlock=false;
  stage("Loading GGUF model from private storage");
  std::unique_ptr<llama_model,decltype(&llama_model_free)> model(llama_model_load_from_file(bytes(e,path).c_str(),mp),llama_model_free);
- if(!model)throw std::runtime_error("Cannot load GGUF (llama.cpp b5046): " + details());
+ if(!model)throw std::runtime_error("Cannot load GGUF (llama.cpp b8233): " + details());
  stage("Model loaded; allocating context");
  auto cp=llama_context_default_params();cp.n_ctx=4096;cp.n_batch=256;cp.n_threads=4;cp.n_threads_batch=4;
  std::unique_ptr<llama_context,decltype(&llama_free)> ctx(llama_init_from_model(model.get(),cp),llama_free);
